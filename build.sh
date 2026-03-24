@@ -679,9 +679,9 @@ function build_ios_target {
     local platform=$3
 
     echo "Building iOS ${lc_target} (${arch}) for ${platform}..."
-    mkdir -p "out/cmake-ios-${lc_target}-${arch}"
+    mkdir -p "out/cmake-ios-${lc_target}-${arch}-${platform}"
 
-    pushd "out/cmake-ios-${lc_target}-${arch}" > /dev/null
+    pushd "out/cmake-ios-${lc_target}-${arch}-${platform}" > /dev/null
 
     if [[ ! -d "CMakeFiles" ]] || [[ "${ISSUE_CMAKE_ALWAYS}" == "true" ]]; then
         cmake \
@@ -699,14 +699,14 @@ function build_ios_target {
             ${MATOPT_OPTION} \
             ${STEREOSCOPIC_OPTION} \
             ../..
-        ln -sf "out/cmake-ios-${lc_target}-${arch}/compile_commands.json" \
+        ln -sf "out/cmake-ios-${lc_target}-${arch}-${platform}/compile_commands.json" \
            ../../compile_commands.json
     fi
 
     ${BUILD_COMMAND}
 
     if [[ "${INSTALL_COMMAND}" ]]; then
-        echo "Installing ${lc_target} in out/${lc_target}/filament..."
+        echo "Installing ${lc_target}-${arch}-${platform} in out/${lc_target}/filament..."
         ${BUILD_COMMAND} ${INSTALL_COMMAND}
     fi
 
@@ -726,6 +726,51 @@ function archive_ios {
     fi
 }
 
+function create_ios_xcframeworks {
+    local target=$1 # Debug | Release
+    local lc_target
+    lc_target=$(echo "${target}" | tr '[:upper:]' '[:lower:]')
+
+    local lib_dir="out/ios-${lc_target}/filament/lib"
+    local device_dir="${lib_dir}/arm64-iphoneos"
+
+    if [[ ! -d "${device_dir}" ]]; then
+        echo "Skipping XCFramework generation for iOS ${target}: ${device_dir} not found."
+        return 0
+    fi
+
+    local inputs=("${device_dir}")
+    local sim_arm="${lib_dir}/arm64-iphonesimulator"
+    local sim_x86="${lib_dir}/x86_64-iphonesimulator"
+    local sim_universal="${lib_dir}/universal-iphonesimulator"
+    local sim_input=""
+
+    if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+        if [[ -d "${sim_arm}" && -d "${sim_x86}" ]]; then
+            build/ios/create-universal-libs.sh                 -o "${sim_universal}"                 "${sim_arm}"                 "${sim_x86}"
+            sim_input="${sim_universal}"
+            rm -rf "${sim_arm}" "${sim_x86}"
+        elif [[ -d "${sim_arm}" ]]; then
+            sim_input="${sim_arm}"
+        elif [[ -d "${sim_x86}" ]]; then
+            sim_input="${sim_x86}"
+        fi
+
+        if [[ "${sim_input}" ]]; then
+            inputs+=("${sim_input}")
+        fi
+    fi
+
+    build/ios/create-xc-frameworks.sh         -o "${lib_dir}"         "${inputs[@]}"
+
+    rm -rf "${device_dir}"
+    if [[ "${sim_input}" == "${sim_universal}" ]]; then
+        rm -rf "${sim_universal}"
+    elif [[ -n "${sim_input}" ]]; then
+        rm -rf "${sim_input}"
+    fi
+}
+
 function build_ios {
     # Suppress intermediate desktop tools install
     local old_install_command=${INSTALL_COMMAND}
@@ -741,35 +786,22 @@ function build_ios {
     if [[ "${ISSUE_DEBUG_BUILD}" == "true" ]]; then
         build_ios_target "Debug" "arm64" "iphoneos"
         if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+            build_ios_target "Debug" "arm64" "iphonesimulator"
             build_ios_target "Debug" "x86_64" "iphonesimulator"
         fi
-
-        if [[ "${BUILD_UNIVERSAL_LIBRARIES}" == "true" ]]; then
-            build/ios/create-universal-libs.sh \
-                -o out/ios-debug/filament/lib/universal \
-                out/ios-debug/filament/lib/arm64 \
-                out/ios-debug/filament/lib/x86_64
-            rm -rf out/ios-debug/filament/lib/arm64
-            rm -rf out/ios-debug/filament/lib/x86_64
-        fi
+        create_ios_xcframeworks "Debug"
 
         archive_ios "Debug"
     fi
 
     if [[ "${ISSUE_RELEASE_BUILD}" == "true" ]]; then
         build_ios_target "Release" "arm64" "iphoneos"
+
         if [[ "${IOS_BUILD_SIMULATOR}" == "true" ]]; then
+            build_ios_target "Release" "arm64" "iphonesimulator"
             build_ios_target "Release" "x86_64" "iphonesimulator"
         fi
-
-        if [[ "${BUILD_UNIVERSAL_LIBRARIES}" == "true" ]]; then
-            build/ios/create-universal-libs.sh \
-                -o out/ios-release/filament/lib/universal \
-                out/ios-release/filament/lib/arm64 \
-                out/ios-release/filament/lib/x86_64
-            rm -rf out/ios-release/filament/lib/arm64
-            rm -rf out/ios-release/filament/lib/x86_64
-        fi
+        create_ios_xcframeworks "Release"
 
         archive_ios "Release"
     fi
